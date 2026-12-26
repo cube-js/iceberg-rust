@@ -159,7 +159,7 @@ mod tests {
     use crate::spec::{
         DataContentType, DataFile, DataFileBuilder, DataFileFormat, Literal, MAIN_BRANCH,
         ManifestEntry, ManifestListWriter, ManifestStatus, ManifestWriterBuilder, SnapshotRef,
-        Struct, TableMetadata,
+        SnapshotReference, SnapshotRetention, Struct, TableMetadata,
     };
     use crate::table::Table;
     use crate::test_utils::{commit_with_fresh_state, make_encrypted_table, test_runtime};
@@ -472,6 +472,40 @@ mod tests {
             manifest.entries()[0].data_file().file_path(),
             "memory:///table/data/00000.parquet"
         );
+    }
+
+    #[tokio::test]
+    async fn test_fast_append_keeps_branch_retention() {
+        let (table, _tmp, _) = make_table_with_delete_only_manifest().await;
+        let id = table.metadata().current_snapshot_id().unwrap();
+        let retention = SnapshotRetention::branch(Some(7), Some(1000), None);
+        let metadata = table.metadata().clone().into_builder(None);
+        let metadata = metadata
+            .set_ref(MAIN_BRANCH, SnapshotReference::new(id, retention.clone()))
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        let table = table.with_metadata(Arc::new(metadata));
+
+        let data_file = DataFileBuilder::default()
+            .content(DataContentType::Data)
+            .file_path("test/3.parquet".to_string())
+            .file_format(DataFileFormat::Parquet)
+            .file_size_in_bytes(100)
+            .record_count(1)
+            .partition_spec_id(table.metadata().default_partition_spec_id())
+            .partition(Struct::from_iter([Some(Literal::long(300))]))
+            .build()
+            .unwrap();
+        let action = Transaction::new(&table).fast_append();
+        let action = action.add_data_files(vec![data_file]);
+        let mut commit = commit_with_fresh_state(action, &table).await.unwrap();
+        let updates = commit.take_updates();
+        assert!(updates.iter().any(|update| matches!(
+            update,
+            TableUpdate::SetSnapshotRef { reference, .. } if reference.retention == retention
+        )));
     }
 
     #[tokio::test]

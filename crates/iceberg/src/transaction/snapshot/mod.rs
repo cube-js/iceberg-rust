@@ -433,14 +433,15 @@ pub(crate) async fn write_snapshot_commit(
         })
         .unwrap_or_default();
 
+    let retention = metadata
+        .retention_for_ref(MAIN_BRANCH)
+        .cloned()
+        .unwrap_or(SnapshotRetention::branch(None, None, None));
     updates.extend([
         TableUpdate::AddSnapshot { snapshot },
         TableUpdate::SetSnapshotRef {
             ref_name: MAIN_BRANCH.to_string(),
-            reference: SnapshotReference::new(
-                snapshot_id,
-                SnapshotRetention::branch(None, None, None),
-            ),
+            reference: SnapshotReference::new(snapshot_id, retention),
         },
     ]);
 

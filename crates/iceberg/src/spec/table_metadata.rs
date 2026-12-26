@@ -338,6 +338,12 @@ impl TableMetadata {
         })
     }
 
+    /// Get the snapshot retention policy of a reference
+    #[inline]
+    pub fn retention_for_ref(&self, ref_name: &str) -> Option<&SnapshotRetention> {
+        self.refs.get(ref_name).map(|r| &r.retention)
+    }
+
     /// Return all sort orders.
     #[inline]
     pub fn sort_orders_iter(&self) -> impl ExactSizeIterator<Item = &SortOrderRef> {
