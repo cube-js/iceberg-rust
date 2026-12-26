@@ -179,7 +179,10 @@ impl RecordBatchPartitionSplitter {
 
         // Partition the batch with same partition partition_values
         let mut partition_batches = Vec::with_capacity(group_ids.len());
-        for (row, row_ids) in group_ids.into_iter() {
+        // In the order of the rows, because the next batch can go on with the last partition.
+        let mut groups = group_ids.into_iter().collect::<Vec<_>>();
+        groups.sort_unstable_by_key(|(_, row_ids)| row_ids[0]);
+        for (row, row_ids) in groups {
             // generate the bool filter array from column_ids
             let filter_array: BooleanArray = {
                 let mut builder = BooleanBufferBuilder::new(batch.num_rows());
@@ -271,21 +274,10 @@ mod tests {
         ])
         .expect("Failed to create RecordBatch");
 
-        let mut partitioned_batches = partition_splitter
+        let partitioned_batches = partition_splitter
             .split(&batch)
             .expect("Failed to split RecordBatch");
-        partitioned_batches.sort_by_key(|(partition_key, _)| {
-            if let PrimitiveLiteral::Int(i) = partition_key.data().fields()[0]
-                .as_ref()
-                .unwrap()
-                .as_primitive_literal()
-                .unwrap()
-            {
-                i
-            } else {
-                panic!("The partition value is not a int");
-            }
-        });
+        // In the order of the first rows.
         assert_eq!(partitioned_batches.len(), 3);
         {
             // check the first partition
