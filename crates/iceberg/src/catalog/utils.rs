@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use futures::lock::Mutex;
 use futures::{StreamExt, TryStreamExt, stream};
 
 use crate::Result;
@@ -143,19 +144,25 @@ pub async fn delete_removed_metadata_files(io: &FileIO, base: &TableMetadata, ne
         .await;
 }
 
-/// Reads manifests concurrently and deletes the data files referenced within.
+/// Reads manifests concurrently and deletes the data files referenced within. Several manifests
+/// can reference the same file, which is deleted once.
 async fn delete_data_files(
     io: &FileIO,
     manifest_files: &HashMap<String, ManifestFile>,
 ) -> Result<()> {
+    let deleted = &Mutex::new(HashSet::new());
     stream::iter(manifest_files.values().map(Ok))
         .try_for_each_concurrent(DELETE_CONCURRENCY, |manifest_file| async move {
             let manifest = ManifestReader::new(io.clone()).read(manifest_file).await?;
-            let data_file_paths = manifest
+            let mut data_file_paths = manifest
                 .entries()
                 .iter()
                 .map(|entry| entry.data_file.file_path().to_string())
                 .collect::<Vec<_>>();
+            {
+                let mut deleted = deleted.lock().await;
+                data_file_paths.retain(|path| deleted.insert(path.clone()));
+            }
 
             io.delete_stream(stream::iter(data_file_paths)).await
         })
