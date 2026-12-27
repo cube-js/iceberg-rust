@@ -168,6 +168,9 @@ impl DeleteFilter {
             .and_then(|st| st.delete_vectors.get(data_file_path).cloned())
     }
 
+    /// Marks an equality delete file as loading. Returns `None` if another task loads it or
+    /// has loaded it. Otherwise the caller must load it and pass the returned [`Notify`] to
+    /// [`Self::insert_equality_delete`], because tasks can already wait on it.
     pub(crate) fn try_start_eq_del_load(&self, file_path: &str) -> Option<Arc<Notify>> {
         let mut state = self.state.write().unwrap();
 
@@ -342,17 +345,9 @@ impl DeleteFilter {
     pub(crate) fn insert_equality_delete(
         &self,
         delete_file_path: &str,
+        notify: Arc<Notify>,
         eq_del: Receiver<Predicate>,
     ) {
-        let notify = Arc::new(Notify::new());
-        {
-            let mut state = self.state.write().unwrap();
-            state.equality_deletes.insert(
-                delete_file_path.to_string(),
-                EqDelState::Loading(notify.clone()),
-            );
-        }
-
         let state = self.state.clone();
         let delete_file_path = delete_file_path.to_string();
         self.runtime.cpu().spawn(async move {
@@ -395,6 +390,23 @@ pub(crate) mod tests {
 
     const FIELD_ID_POSITIONAL_DELETE_FILE_PATH: u64 = 2147483546;
     const FIELD_ID_POSITIONAL_DELETE_POS: u64 = 2147483545;
+
+    // A task can ask for the predicate as soon as the file is marked as loading, before the
+    // loader hands over the channel that brings it.
+    #[tokio::test]
+    async fn test_equality_delete_wait_that_starts_before_the_insert() {
+        let filter = DeleteFilter::new(Runtime::current());
+        let path = "s3://bucket/eq-delete.parquet";
+        let notify = filter.try_start_eq_del_load(path).unwrap();
+        let mut wait = Box::pin(filter.get_equality_delete_predicate_for_delete_file_path(path));
+        assert!(futures::poll!(&mut wait).is_pending());
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        filter.insert_equality_delete(path, notify, receiver);
+        sender.send(AlwaysTrue).unwrap();
+        let predicate = tokio::time::timeout(std::time::Duration::from_secs(5), wait).await;
+        assert_eq!(predicate.expect("the wait never ended"), Some(AlwaysTrue));
+    }
 
     // Regression test for the positional-delete lost-wakeup hang.
     //
@@ -731,7 +743,8 @@ pub(crate) mod tests {
         let pred = Reference::new("id").equal_to(Datum::long(10));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        filter.insert_equality_delete("eq-del.parquet", rx);
+        let notify = filter.try_start_eq_del_load("eq-del.parquet").unwrap();
+        filter.insert_equality_delete("eq-del.parquet", notify, rx);
 
         tx.send(pred).unwrap();
 
