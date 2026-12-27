@@ -757,7 +757,10 @@ impl FileWriter for ParquetWriter {
             let async_writer = AsyncFileWriter::new(inner_writer);
             let options = ArrowWriterOptions::new()
                 .with_properties(self.writer_properties.clone())
-                .with_parquet_schema(parquet_schema(&arrow_schema, &self.writer_properties)?);
+                .with_parquet_schema(parquet_schema(&arrow_schema, &self.writer_properties)?)
+                // Not part of Iceberg. The arrow-rs fork of Cube Store encodes decimals in it in
+                // a way that other libraries refuse.
+                .with_skip_arrow_metadata(true);
             let writer =
                 AsyncArrowWriter::try_new_with_options(async_writer, arrow_schema, options)
                     .map_err(|err| {

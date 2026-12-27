@@ -237,7 +237,7 @@ mod test {
     use arrow_select::concat::concat_batches;
     use itertools::Itertools;
     use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
     use parquet::file::properties::WriterProperties;
     use tempfile::TempDir;
     use uuid::Uuid;
@@ -270,8 +270,10 @@ mod test {
         let input_file = file_io.new_input(data_file.file_path.clone()).unwrap();
         // read the written file
         let input_content = input_file.read().await.unwrap();
+        let options = ArrowReaderOptions::new().with_schema(batch.schema());
         let reader_builder =
-            ParquetRecordBatchReaderBuilder::try_new(input_content.clone()).unwrap();
+            ParquetRecordBatchReaderBuilder::try_new_with_options(input_content.clone(), options)
+                .unwrap();
         let metadata = reader_builder.metadata().clone();
 
         // check data

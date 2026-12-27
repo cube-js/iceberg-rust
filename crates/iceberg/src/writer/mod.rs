@@ -433,7 +433,7 @@ mod tests {
     use arrow_array::RecordBatch;
     use arrow_schema::Schema;
     use arrow_select::concat::concat_batches;
-    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 
     use super::IcebergWriter;
     use crate::io::FileIO;
@@ -460,8 +460,9 @@ mod tests {
         let input_file = file_io.new_input(data_file.file_path.clone()).unwrap();
         // read the written file
         let input_content = input_file.read().await.unwrap();
+        let options = ArrowReaderOptions::new().with_schema(batch.schema());
         let reader_builder =
-            ParquetRecordBatchReaderBuilder::try_new(input_content.clone()).unwrap();
+            ParquetRecordBatchReaderBuilder::try_new_with_options(input_content, options).unwrap();
 
         // check data
         let reader = reader_builder.build().unwrap();
