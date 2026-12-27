@@ -20,19 +20,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef as ArrowSchemaRef;
+use arrow_schema::{Schema as ArrowSchema, SchemaRef as ArrowSchemaRef};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use itertools::Itertools;
 use parquet::arrow::AsyncArrowWriter;
+use parquet::arrow::arrow_writer::ArrowWriterOptions;
 use parquet::arrow::async_reader::AsyncFileReader;
 use parquet::arrow::async_writer::AsyncFileWriter as ArrowAsyncFileWriter;
-use parquet::basic::{BrotliLevel, Compression, GzipLevel, ZstdLevel};
+use parquet::basic::{
+    BrotliLevel, Compression, GzipLevel, LogicalType, Type as PhysicalType, ZstdLevel,
+};
 use parquet::encryption::encrypt::FileEncryptionProperties;
 use parquet::file::metadata::{ColumnChunkMetaData, ParquetMetaData};
 use parquet::file::properties::{CdcOptions, WriterProperties};
 use parquet::file::statistics::Statistics;
 use parquet::geospatial::bounding_box::BoundingBox;
+use parquet::schema::types::{SchemaDescriptor, Type as ParquetType, TypePtr};
 use parquet_geospatial::interval::{Interval, IntervalTrait, WraparoundInterval};
 
 use super::{FileWriter, FileWriterBuilder};
@@ -751,15 +755,15 @@ impl FileWriter for ParquetWriter {
             let arrow_schema: ArrowSchemaRef = Arc::new(self.schema.as_ref().try_into()?);
             let inner_writer = self.output_file.writer().await?;
             let async_writer = AsyncFileWriter::new(inner_writer);
-            let writer = AsyncArrowWriter::try_new(
-                async_writer,
-                arrow_schema.clone(),
-                Some(self.writer_properties.clone()),
-            )
-            .map_err(|err| {
-                Error::new(ErrorKind::Unexpected, "Failed to build parquet writer.")
-                    .with_source(err)
-            })?;
+            let options = ArrowWriterOptions::new()
+                .with_properties(self.writer_properties.clone())
+                .with_parquet_schema(parquet_schema(&arrow_schema, &self.writer_properties)?);
+            let writer =
+                AsyncArrowWriter::try_new_with_options(async_writer, arrow_schema, options)
+                    .map_err(|err| {
+                        Error::new(ErrorKind::Unexpected, "Failed to build parquet writer.")
+                            .with_source(err)
+                    })?;
             self.inner_writer = Some(writer);
             self.inner_writer.as_mut().unwrap()
         };
@@ -830,6 +834,56 @@ impl CurrentFileStatus for ParquetWriter {
             0
         }
     }
+}
+
+/// The schema of a file, without the decimals of type INT96 that the arrow-rs fork of Cube Store
+/// uses for its own files. Parquet has no such decimals, so other engines can't read them.
+fn parquet_schema(
+    arrow_schema: &ArrowSchema,
+    props: &WriterProperties,
+) -> Result<SchemaDescriptor> {
+    let schema = parquet::arrow::ArrowSchemaConverter::new()
+        .with_coerce_types(props.coerce_types())
+        .convert(arrow_schema)?;
+    let fields = schema.root_schema().get_fields().iter();
+    let fields = fields.map(without_int96_decimals).collect::<Result<_>>()?;
+    let root = ParquetType::group_type_builder(schema.root_schema().name()).with_fields(fields);
+    Ok(SchemaDescriptor::new(Arc::new(root.build()?)))
+}
+
+fn without_int96_decimals(field: &TypePtr) -> Result<TypePtr> {
+    let info = field.get_basic_info();
+    let id = info.has_id().then(|| info.id());
+    let field = match field.as_ref() {
+        ParquetType::PrimitiveType {
+            physical_type: PhysicalType::INT96,
+            scale,
+            precision,
+            ..
+        } if *precision > 0 => {
+            let length = Type::decimal_required_bytes(*precision as u32)?;
+            ParquetType::primitive_type_builder(info.name(), PhysicalType::FIXED_LEN_BYTE_ARRAY)
+                .with_repetition(info.repetition())
+                .with_id(id)
+                .with_length(length as i32)
+                .with_logical_type(Some(LogicalType::decimal(*scale, *precision)))
+                .with_precision(*precision)
+                .with_scale(*scale)
+                .build()?
+        }
+        ParquetType::GroupType { fields, .. } => {
+            let fields = fields.iter().map(without_int96_decimals);
+            ParquetType::group_type_builder(info.name())
+                .with_repetition(info.repetition())
+                .with_converted_type(info.converted_type())
+                .with_logical_type(info.logical_type_ref().cloned())
+                .with_id(id)
+                .with_fields(fields.collect::<Result<_>>()?)
+                .build()?
+        }
+        ParquetType::PrimitiveType { .. } => return Ok(field.clone()),
+    };
+    Ok(Arc::new(field))
 }
 
 /// AsyncFileWriter is a wrapper of FileWrite to make it compatible with tokio::io::AsyncWrite.
@@ -1701,6 +1755,21 @@ mod tests {
         check_parquet_data_file(&file_io, &data_file, &to_write).await;
 
         Ok(())
+    }
+
+    #[test]
+    fn test_parquet_schema_is_kept() {
+        // The arrow-rs that this repository uses has no INT96 decimals.
+        let schema = Schema::builder()
+            .with_fields(nested_schema_for_test().as_struct().fields().to_vec())
+            .build()
+            .unwrap();
+        let schema = schema_to_arrow_schema(&schema).unwrap();
+        let expected = parquet::arrow::ArrowSchemaConverter::new()
+            .convert(&schema)
+            .unwrap();
+        let actual = parquet_schema(&schema, &WriterProperties::builder().build()).unwrap();
+        assert_eq!(actual.root_schema(), expected.root_schema());
     }
 
     #[tokio::test]
