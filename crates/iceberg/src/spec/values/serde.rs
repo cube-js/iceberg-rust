@@ -507,7 +507,8 @@ pub(crate) mod _serde {
                     Type::Primitive(PrimitiveType::Decimal { precision, .. }) => {
                         let required_bytes = Type::decimal_required_bytes(*precision)? as usize;
 
-                        if v.len() == required_bytes {
+                        // Literals of decimals are written as all bytes of an i128
+                        if v.len() == required_bytes || v.len() == size_of::<i128>() {
                             // Pad the bytes to 16 bytes (i128 size) with sign extension
                             let mut padded_bytes = [0u8; 16];
                             let start_idx = 16 - v.len();

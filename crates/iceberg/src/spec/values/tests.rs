@@ -1633,6 +1633,23 @@ fn test_datum_long_convert_to_timestamptz() {
 }
 
 #[test]
+fn test_datum_decimal_serde() {
+    for precision in [1, 4, 9, 15, 18, 38] {
+        let r#type = PrimitiveType::Decimal {
+            precision,
+            scale: 0,
+        };
+        for value in [-9, 0, 7] {
+            let datum = Datum::new(r#type.clone(), PrimitiveLiteral::Int128(value));
+
+            let json = serde_json::to_string(&datum).unwrap();
+
+            assert_eq!(serde_json::from_str::<Datum>(&json).unwrap(), datum);
+        }
+    }
+}
+
+#[test]
 fn test_datum_decimal_convert_to_long() {
     let datum = Datum::decimal(decimal_new(12345, 0)).unwrap();
 
